@@ -14,6 +14,7 @@ from analysis.market_alerts import (
     circuit_message, circuit_step, sidecar_hit, sidecar_message, stock_message, stock_step,
 )
 from data.naver_index import realtime_index, realtime_quote
+from data.krx_schedule import regular_session
 from data.kakao import REDIRECT_PATH, authorize_url, exchange_code
 from data.kakao import is_configured as kakao_configured
 from data.kakao import last_error as kakao_last_error
@@ -55,10 +56,11 @@ def _held(state: dict, key: str, level: int, now: datetime) -> int | None:
 
 
 def _krx_open(now: datetime) -> bool:
-    if now.weekday() >= 5:
+    session = regular_session(now.date())
+    if session is None:
         return False
     minutes = now.hour * 60 + now.minute
-    return 9 * 60 <= minutes <= 15 * 60 + 30
+    return session[0] <= minutes < session[1]
 
 
 def _unavailable(now: datetime) -> dict:

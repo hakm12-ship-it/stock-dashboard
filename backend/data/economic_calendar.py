@@ -38,7 +38,12 @@ NYFED_URL = "https://www.newyorkfed.org/research/calendars/i-{month}{year}.html"
 BOK_2027_NOTICE_URL = "https://www.bok.or.kr/portal/bbs/B0000502/view.do?menuNo=200690&nttId=11066075"
 # Last-resort dates from the published schedules. Live calendars still take priority.
 _BOK_2027_MEETINGS = ((1, 14), (2, 25), (4, 9), (5, 27), (7, 15), (8, 26), (10, 15), (11, 25))
-_BLS_2027_MONTHS = {1: (8, 13, 14), 2: (5, 11, 12)}  # Employment, CPI, PPI at 08:30 ET.
+# January through December release days at 08:30 ET, checked 2026-11-30.
+_BLS_2027_DAYS = (
+    ("Employment Situation", "empsit", (8, 5, 5, 2, 7, 4, 2, 6, 3, 8, 5, 3)),
+    ("Consumer Price Index", "cpi", (13, 11, 10, 13, 12, 10, 14, 11, 14, 14, 10, 10)),
+    ("Producer Price Index", "ppi", (14, 12, 12, 14, 13, 11, 15, 10, 10, 15, 12, 15)),
+)
 BOK_TITLE = "한국은행 금융통화위원회 금리 결정"
 TICKERS = {"AAPL": "애플", "MSFT": "마이크로소프트", "GOOGL": "알파벳", "AMZN": "아마존", "META": "메타", "NVDA": "엔비디아", "TSLA": "테슬라"}
 _MONTHS = {name.lower(): i for i, name in enumerate(("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"), 1)}
@@ -352,7 +357,7 @@ def _load(name: str, url: str, parser: Callable[[str], list[dict]]) -> tuple[lis
         return deepcopy((events, status, fetched))
 
 
-def _published_schedule(start: date, end: date, live_events: list[dict], bls_failed: bool) -> tuple[list[dict], list[dict]]:
+def _published_schedule(start: date, end: date, live_events: list[dict], bls_events: list[dict]) -> tuple[list[dict], list[dict]]:
     # A live release on a different day of the same month supersedes the published date.
     # Compare against the full source results before clipping to the requested day range.
     covered = {(event["date"][:7], event["title"]) for event in live_events}
@@ -365,21 +370,23 @@ def _published_schedule(start: date, end: date, live_events: list[dict], bls_fai
                                  description="2026년 10월 29일 공지 기준 회의 예정일입니다. 발표 시각은 미정이며 일정이 바뀔 수 있습니다."))
     if events:
         sources.append({"name": name, "url": BOK_2027_NOTICE_URL, "status": "published", "message": "2026년 10월 29일 연간 공지 기준"})
-    if bls_failed:
-        eastern = ZoneInfo("America/New_York")
-        for month, days in _BLS_2027_MONTHS.items():
-            name = f"BLS · 2027년 {month}월 공지"
-            url = f"https://www.bls.gov/schedule/2027/{month:02}_sched.htm"
-            previous_count = len(events)
-            summaries = ("Employment Situation", "Consumer Price Index", "Producer Price Index")
-            for day, summary in zip(days, summaries):
-                when = datetime(2027, month, day, 8, 30, tzinfo=eastern)
-                key, title = _indicator(summary)
-                if start <= when.date() <= end and (f"2027-{month:02}", title) not in covered:
-                    events.append(_event(key, title, "economic", "US", when, "tentative", name, url,
-                                         description="2026년 11월 9일 게시된 BLS 월간 일정 기준입니다. 최신 발표 시각은 원문에서 확인하세요."))
-            if len(events) > previous_count:
-                sources.append({"name": name, "url": url, "status": "published", "message": "2026년 11월 9일 월간 공지 기준"})
+    # The ICS can succeed while only covering the current year. Trust months it already covers,
+    # including gaps inside that period, so older dates do not reappear after a source revision.
+    last_bls_month = max((event["date"][:7] for event in bls_events), default="")
+    eastern = ZoneInfo("America/New_York")
+    for summary, page, dates in _BLS_2027_DAYS:
+        key, title = _indicator(summary)
+        name = f"BLS · {summary} 발표 일정"
+        url = f"https://www.bls.gov/schedule/news_release/{page}.htm"
+        previous_count = len(events)
+        for month, day in enumerate(dates, 1):
+            when = datetime(2027, month, day, 8, 30, tzinfo=eastern)
+            month_key = f"2027-{month:02}"
+            if start <= when.date() <= end and month_key > last_bls_month and (month_key, title) not in covered:
+                events.append(_event(key, title, "economic", "US", when, "tentative", name, url,
+                                     description="2026년 11월 30일 확인한 BLS 발표 일정입니다. 최신 발표 시각은 원문에서 확인하세요."))
+        if len(events) > previous_count:
+            sources.append({"name": name, "url": url, "status": "published", "message": "2026년 11월 30일 확인한 발표 일정"})
     return events, sources
 
 
@@ -407,8 +414,8 @@ def get_calendar(start: date, end: date) -> dict:
     # Start the BLS fallback as soon as BLS answers, while slower unrelated
     # sources are still loading, so a cold load is not the sum of their timeouts.
     backups = []
-    bls_failed = futures[1].result()[1]["status"] == "error"
-    if bls_failed:
+    bls_events, bls_status, _ = futures[1].result()
+    if bls_status["status"] == "error":
         # One small official monthly page replaces the two annual FRED requests
         # that can time out in a data-centre environment. No FRED call is made
         # when the NY Fed covers the requested month successfully.
@@ -440,7 +447,7 @@ def get_calendar(start: date, end: date) -> dict:
             backups.append(([e for e in source_events if (int(e["date"][:4]), int(e["date"][5:7])) in failed_months], status, fetched))
     results = [future.result() for future in futures] + backups
     live_events = [event for source_events, _, _ in results for event in source_events]
-    published_events, published_sources = _published_schedule(start, end, live_events, bls_failed)
+    published_events, published_sources = _published_schedule(start, end, live_events, bls_events)
     events = {event["id"]: event for event in live_events + published_events if start.isoformat() <= event["date"] <= end.isoformat()}
     success_times = [fetched for _, status, fetched in results if status["status"] == "ok"]
     return {"events": sorted(events.values(), key=lambda e: (e["date"], e["startAt"] or "", e["title"])),

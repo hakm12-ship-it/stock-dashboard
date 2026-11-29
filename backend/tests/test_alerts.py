@@ -219,6 +219,19 @@ class 서킷브레이커(_Base):
 
 
 class 장중급변(_Base):
+    def test_휴장과_시간_미확인일에는_시세를_요청하지_않는다(self):
+        for day in ("2026-12-25", "2026-12-26", "2027-01-04", "2028-01-03"):
+            now = datetime.fromisoformat(day + "T10:30:00+09:00")
+            with self.subTest(day=day), patch.object(self.api, "datetime", self._at(now)[1]), patch.object(self.api, "realtime_quote") as quote:
+                self.assertFalse(self.api.api_market_alert_check()["checked"])
+                quote.assert_not_called()
+        self.assertEqual(self.sent, [])
+
+    def test_특별거래일에는_변경된_개장과_마감_시각을_따른다(self):
+        for clock, expected in (("09:59", False), ("10:00", True), ("16:29", True), ("16:30", False)):
+            with self.subTest(clock=clock):
+                self.assertEqual(A._krx_open(datetime.fromisoformat(f"2026-11-19T{clock}:00+09:00")), expected)
+
     def test_재시작_직후_이미_넘어선_계단을_다시_알리지_않는다(self):
         self.day(5.77)
         self.assertEqual(self.sent, [])

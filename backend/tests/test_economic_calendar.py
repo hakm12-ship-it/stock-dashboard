@@ -244,7 +244,7 @@ class AggregationTests(unittest.TestCase):
         with patch.object(C, "_download", side_effect=partial):
             calendar = C.get_calendar(date(2027, 1, 1), date(2027, 2, 28))
         published = {source["url"] for source in calendar["sources"] if source["status"] == "published"}
-        self.assertEqual(len(published), 3)
+        self.assertEqual(len(published), 4)
         events = [event for event in calendar["events"] if event["sourceUrl"] in published]
         self.assertEqual([event["date"] for event in events], [
             "2027-01-08", "2027-01-13", "2027-01-14", "2027-01-14",
@@ -253,6 +253,26 @@ class AggregationTests(unittest.TestCase):
         self.assertTrue(all(event["timeStatus"] == "tentative" for event in events))
         self.assertTrue(all(event["startAt"] is None for event in events if event["country"] == "KR"))
         self.assertEqual(events[0]["startAt"], "2027-01-08T13:30:00+00:00")
+
+    def test_successful_bls_with_only_2026_data_uses_2027_published_releases(self):
+        with patch.object(C, "_download", side_effect=self.fixture) as fetch:
+            calendar = C.get_calendar(date(2027, 4, 1), date(2027, 4, 30))
+        self.assertEqual(next(source for source in calendar["sources"] if source["name"] == "BLS")["status"], "ok")
+        releases = [event for event in calendar["events"] if event["source"].startswith("BLS ·")]
+        self.assertEqual([event["date"] for event in releases], ["2027-04-02", "2027-04-13", "2027-04-14"])
+        self.assertTrue(all(event["startAt"].endswith("12:30:00+00:00") for event in releases))
+        self.assertTrue(all(event["timeStatus"] == "tentative" for event in releases))
+        self.assertFalse(any("newyorkfed.org" in call.args[0] for call in fetch.call_args_list))
+
+    def test_current_bls_month_does_not_bring_back_missing_or_rescheduled_releases(self):
+        def with_january_feed(url):
+            if url == C.BLS_URL:
+                return ics("SUMMARY:Consumer Price Index\nDTSTART:20270115T133000Z")
+            return self.fixture(url)
+        with patch.object(C, "_download", side_effect=with_january_feed):
+            calendar = C.get_calendar(date(2027, 1, 1), date(2027, 1, 31))
+        releases = [event for event in calendar["events"] if event["source"].startswith("BLS")]
+        self.assertEqual([(e["date"], e["timeStatus"]) for e in releases], [("2027-01-15", "confirmed")])
 
     def test_live_rescheduled_dates_suppress_published_dates_outside_the_query_range(self):
         def partial(url):
